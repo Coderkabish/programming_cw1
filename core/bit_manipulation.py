@@ -1,60 +1,97 @@
+"""Custom bit-level data structures used by the steganography algorithm."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+
+
 class BitBuffer:
-    """
-    A custom data structure to manage string to bit, and bit to string conversions
-    to satisfy the coursework requirement of using user-defined data structures
-    instead of just using native Python types for core logic.
-    """
-    
-    def __init__(self, data: str = ""):
-        self.data_string = data
-        self.bits = self._string_to_bits(data) if data else []
+    """Store bytes as individual bits without using ``bin`` or format helpers.
 
-    def _string_to_bits(self, text: str) -> list[int]:
-        """Convert a string directly into a list of integers (0 or 1)."""
-        bits = []
-        for char in text:
-            # Get the ASCII value 
-            ascii_val = ord(char)
-            # Convert to 8-bit binary representation and extract each bit
-            for i in range(7, -1, -1):
-                bit = (ascii_val >> i) & 1
-                bits.append(bit)
-        return bits
+    The class deliberately performs the byte/bit conversion with shifts and
+    masks.  This keeps the core algorithm visible and testable while still
+    supporting full UTF-8 text instead of only ASCII characters.
+    """
 
-    def append_bit(self, bit: int):
-        """Append a single bit (used during decoding)."""
-        if bit not in (0, 1):
-            raise ValueError("Only 0 or 1 can be appended.")
+    def __init__(self, data: str | bytes | bytearray | memoryview = b"") -> None:
+        self.bits: list[int] = []
+        self.data_string = data if isinstance(data, str) else ""
+
+        if isinstance(data, str):
+            self.extend_bytes(data.encode("utf-8"))
+        elif isinstance(data, (bytes, bytearray, memoryview)):
+            self.extend_bytes(bytes(data))
+        else:
+            raise TypeError("BitBuffer data must be text or bytes.")
+
+    def extend_bytes(self, data: bytes) -> None:
+        """Append every bit in *data* from most to least significant."""
+        for byte_value in data:
+            for shift in range(7, -1, -1):
+                self.bits.append((byte_value >> shift) & 1)
+
+    def append_bit(self, bit: int) -> None:
+        """Append a single binary digit."""
+        if not isinstance(bit, int) or bit not in (0, 1):
+            raise ValueError("Only the integer 0 or 1 can be appended.")
         self.bits.append(bit)
 
+    def append_bits(self, bits: Iterable[int]) -> None:
+        """Append several validated binary digits."""
+        for bit in bits:
+            self.append_bit(bit)
+
     def get_bits(self) -> list[int]:
-        """Return the array of bits."""
-        return self.bits
+        """Return a copy so callers cannot accidentally corrupt the buffer."""
+        return self.bits.copy()
 
-    def extract_string(self) -> str:
-        """Convert the stored bits back into a readable string."""
-        if len(self.bits) % 8 != 0:
-            # We pad with 0s if it's not a complete byte (though ideally it always is)
-            padding = 8 - (len(self.bits) % 8)
-            self.bits.extend([0] * padding)
+    def extract_bytes(self, *, pad: bool = False) -> bytes:
+        """Rebuild bytes from the stored bits.
 
-        chars = []
-        for i in range(0, len(self.bits), 8):
-            byte = self.bits[i:i+8]
-            # Convert byte (list of 8 bits) to an integer
-            char_val = 0
-            for bit in byte:
-                char_val = (char_val << 1) | bit
-            
-            # Stop if we hit a null terminator (optional, but good practice for LSB)
-            if char_val == 0:
-                break
-                
-            chars.append(chr(char_val))
-            
-        self.data_string = "".join(chars)
+        Args:
+            pad: Add zero bits to the final incomplete byte when true.
+
+        Raises:
+            ValueError: If an incomplete byte is present and ``pad`` is false.
+        """
+        remainder = len(self.bits) % 8
+        if remainder and not pad:
+            raise ValueError("The buffer does not contain a whole number of bytes.")
+
+        bit_count = len(self.bits) + ((8 - remainder) % 8 if pad else 0)
+        result = bytearray()
+
+        for offset in range(0, bit_count, 8):
+            byte_value = 0
+            for index in range(8):
+                position = offset + index
+                bit = self.bits[position] if position < len(self.bits) else 0
+                byte_value = (byte_value << 1) | bit
+            result.append(byte_value)
+
+        return bytes(result)
+
+    def extract_string(
+        self,
+        *,
+        encoding: str = "utf-8",
+        errors: str = "strict",
+        stop_at_null: bool = True,
+    ) -> str:
+        """Decode the buffer into text, optionally stopping at a null byte."""
+        data = self.extract_bytes(pad=True)
+        if stop_at_null:
+            null_index = data.find(b"\x00")
+            if null_index >= 0:
+                data = data[:null_index]
+
+        self.data_string = data.decode(encoding, errors=errors)
         return self.data_string
 
+    def __iter__(self) -> Iterator[int]:
+        """Iterate over stored bits in insertion order."""
+        return iter(self.bits)
+
     def __len__(self) -> int:
-        """Return the total number of bits currently stored."""
+        """Return the number of stored bits."""
         return len(self.bits)
